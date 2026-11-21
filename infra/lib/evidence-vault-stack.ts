@@ -107,7 +107,7 @@ function handler(event) {
     });
     new s3deploy.BucketDeployment(this, "DeployWeb", {
       // ponytail: frontend source was not recovered; this ships the recovered static build.
-      sources: [s3deploy.Source.asset(path.join(root, "apps/web/out-recovered"))],
+      sources: [s3deploy.Source.asset(path.join(root, "apps/web/out"))],
       destinationBucket: webBucket,
       distribution,
     });

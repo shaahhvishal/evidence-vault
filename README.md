@@ -37,7 +37,7 @@ S3 evidence bucket (versioned, SSE)    SQS jobs ── Lambda: worker (SHA-256) 
 | `packages/shared` | Zod schemas, types, and the hash-chain utility shared by both |
 | `prisma/schema.prisma` | Postgres schema: cases, evidence, share links |
 | `infra` | AWS CDK stack |
-| `apps/web/out-recovered` | Built static frontend (see below) |
+| `apps/web` | Next.js 15 static-export frontend (rebuilt, see Recovery notes). `out-recovered/` is the original built site, kept for reference |
 
 ## Run
 
@@ -45,7 +45,7 @@ S3 evidence bucket (versioned, SSE)    SQS jobs ── Lambda: worker (SHA-256) 
 pnpm install
 pnpm db:generate
 cp .env.example .env    # set DATABASE_URL
-pnpm build
+pnpm build              # builds apps/web to apps/web/out (needs the NEXT_PUBLIC_* vars)
 DATABASE_URL=... pnpm --filter infra cdk deploy
 ```
 
@@ -64,7 +64,9 @@ This repo was rebuilt in Nov 2026 from the deployed Lambda bundles and the Cloud
 - `packages/shared/src/types` was rebuilt from usage, because type-only code doesn't survive bundling.
 - The package manifests use the dependency versions found in the bundles.
 
-**Not recovered:** the Next.js frontend source. Only the built output is in the repo.
+**Rebuilt from the built output (not recovered verbatim):** `apps/web`. The original frontend source was lost; only the built static site survived (kept in `apps/web/out-recovered`). The source was rewritten by reading the compiled page chunks and RSC payloads, so component structure, class names and file layout may differ from the original. The prerendered HTML of every page matches the original build, and `next build` produces the same route files.
+
+Frontend config is read from `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_COGNITO_USER_POOL_ID` and `NEXT_PUBLIC_COGNITO_CLIENT_ID`; set `NEXT_PUBLIC_AUTH_MODE=stub` for local dev against an API running with `AUTH_MODE=stub` (see `apps/web/.env.example`). These are inlined at build time, so build with the real values before deploying.
 
 **Before redeploying:**
 - Copy the generated Prisma client (with the `linux-arm64-openssl-3.0.x` engine) into each `dist/node_modules`.
