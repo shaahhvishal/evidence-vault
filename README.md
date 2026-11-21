@@ -1,6 +1,18 @@
 # EvidenceVault
 
-Multi-tenant digital evidence management platform on AWS: case management, evidence upload, tamper-evident chain of custody, and expiring external share links.
+A multi-tenant digital evidence management platform on AWS, in the spirit of Axon Evidence: law-firm and agency teams upload case evidence, every action is written to a tamper-evident chain of custody, and evidence can be handed to outside parties through expiring, download-capped share links.
+
+**Live demo:** https://d13eeizap40oox.cloudfront.net/login
+
+## What it does
+
+- **Cases and evidence.** Open and close cases, attach files, and see each item's status (`UPLOADING`, `PROCESSING`, `READY`, `QUARANTINED`, `DELETED`), size, content type and SHA-256.
+- **Chain of custody.** Every meaningful event on a piece of evidence (upload, ready, viewed, downloaded, shared, share accessed or revoked, legal hold changed, deleted) is appended to an audit log. Each entry is hashed together with the previous one, so editing or removing any entry breaks verification. The UI has a **Verify Chain** button that replays the whole chain and reports the first bad sequence number.
+- **Integrity at ingest.** A background worker streams each uploaded object from S3, computes its SHA-256 and only then marks it `READY`.
+- **Legal hold and retention.** Evidence under legal hold, or inside its retention period, cannot be deleted. Deletes are soft deletes and are themselves audited.
+- **Controlled external sharing.** Create a link scoped to specific evidence items with an expiry and a download cap, and revoke it at any time. Recipients need no account; they get a public page with preview and download. Only a hash of the share token is stored.
+- **Multi-tenancy.** Every user belongs to a tenant, and every database query is scoped by it.
+- **Roles.** Users are placed in Cognito groups `ADMIN`, `CASE_MANAGER`, `ATTORNEY` or `READ_ONLY`. Users are created by an admin only (no self sign-up).
 
 ## Architecture
 
@@ -15,29 +27,59 @@ API Gateway (HTTP API, Cognito JWT) ── Lambda: NestJS API ── PostgreSQL 
 S3 evidence bucket (versioned, SSE)    SQS jobs ── Lambda: worker (SHA-256) ── DLQ + alarms
 ```
 
-- **Auth:** Cognito user pool with a `custom:tenantId` claim and role groups (`ADMIN`, `CASE_MANAGER`, `ATTORNEY`, `READ_ONLY`). Every query is scoped by tenant.
-- **Uploads:** the browser uploads straight to S3 with presigned URLs. On completion, the API enqueues a job, and the worker streams the object, computes SHA-256, and marks the evidence `READY`.
-- **Chain of custody:** each audit event stores `eventHash = SHA256(prevHash + canonicalJson(payload))` in DynamoDB, keyed by `(evidenceId, seq)`, so any edited or removed event breaks verification.
-- **Sharing:**
-  - Share tokens are random, and only their hashes are stored.
-  - Each link has an expiry, a download cap and revocation, and is scoped to specific evidence.
-  - The public routes are the only routes without the JWT authorizer.
-- **Retention:** legal hold and retention dates block soft-delete.
-- **Ops:**
-  - The DLQ takes failed jobs after 3 tries.
-  - Alarms cover DLQ depth, queue age and API errors.
-  - Log retention is 14 days, and there is a $25/month budget.
+### Request flow: uploading evidence
+
+1. The browser asks the API to initiate an upload; the API creates an `UPLOADING` evidence row and returns a presigned S3 `PUT` URL.
+2. The browser uploads the file **directly to S3**, so large files never pass through Lambda.
+3. The browser calls `complete`; the API records `UPLOAD_COMPLETED` and enqueues a job on SQS.
+4. The worker Lambda streams the object, computes SHA-256, stores it on the evidence row, appends `EVIDENCE_READY` to the audit chain and flips the status to `READY`. Failed jobs go to a dead-letter queue after 3 tries.
+
+### Chain of custody
+
+Audit events live in DynamoDB, keyed by `(evidenceId, seq)`. Each event stores:
+
+```
+eventHash = SHA256(prevHash + canonicalJson({ evidenceId, seq, eventTime, eventType, actor, details }))
+```
+
+The first event chains from the literal `GENESIS`. Canonical JSON sorts keys at every level so the hash is stable. Verification walks the chain from `seq 1`, checking that each `prevHash` matches the previous `eventHash` and that each `eventHash` recomputes. Any edited, reordered or deleted event is detected. The hash function lives in `packages/shared` and is used by both the API and the worker.
+
+### Access control
+
+- **Authentication:** a Cognito user pool (email sign-in, SRP) issues JWTs. API Gateway validates them with a JWT authorizer on every route except the three public share routes.
+- **Tenant isolation:** the API reads `custom:tenantId`, `sub` and `cognito:groups` from the token into a request context, and every query is filtered by tenant.
+- **Roles:** the Cognito groups travel in the request context as `roles`. Per-route enforcement of those roles (for example making `READ_ONLY` truly read-only at the API) is not implemented yet; today the roles are carried and available but only tenant scoping is enforced.
+- **Share links:** random tokens, stored hashed, with expiry, download cap, per-evidence scope and revocation. These are the only unauthenticated routes (`/public/shares/...`).
+- **Evidence bucket:** versioned, server-side encrypted, private; access is only through short-lived presigned URLs.
+
+### Operations
+
+- DLQ depth, queue age and API error alarms; 14-day log retention; a $25/month budget.
+- Local development can run the API with `AUTH_MODE=stub` (`x-tenant-id`, `x-user-id`, `x-roles` headers) and the web app with `NEXT_PUBLIC_AUTH_MODE=stub`.
+
+## Tech stack
+
+| Layer | Tech |
+|---|---|
+| Frontend | Next.js 15 (App Router, static export), React 19, TypeScript, Tailwind, shadcn/Radix UI |
+| API | NestJS 11 on Lambda (`@codegenie/serverless-express`), Zod validation |
+| Worker | SQS-triggered Lambda |
+| Data | PostgreSQL on Neon via Prisma (cases, evidence, share links); DynamoDB (audit chain) |
+| Storage / delivery | S3, CloudFront with OAC |
+| Auth | Cognito user pool with `custom:tenantId` and role groups |
+| Infra | AWS CDK (TypeScript) |
+| Monorepo | pnpm workspaces |
 
 ## Layout
 
 | Path | What |
 |---|---|
-| `apps/api` | NestJS API on Lambda (`@codegenie/serverless-express`) |
+| `apps/web` | Next.js frontend |
+| `apps/api` | NestJS API on Lambda |
 | `apps/worker` | SQS worker (hashing, audit events) |
-| `packages/shared` | Zod schemas, types, and the hash-chain utility shared by both |
+| `packages/shared` | Zod schemas, types, and the hash-chain utility shared by the API and worker |
 | `prisma/schema.prisma` | Postgres schema: cases, evidence, share links |
 | `infra` | AWS CDK stack |
-| `apps/web` | Next.js 15 static-export frontend (rebuilt, see Recovery notes). `out-recovered/` is the original built site, kept for reference |
 
 ## Run
 
@@ -49,25 +91,9 @@ pnpm build              # builds apps/web to apps/web/out (needs the NEXT_PUBLIC
 DATABASE_URL=... pnpm --filter infra cdk deploy
 ```
 
-## Recovery notes
+The frontend reads `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_COGNITO_USER_POOL_ID` and `NEXT_PUBLIC_COGNITO_CLIENT_ID` (see `apps/web/.env.example`). They are inlined at build time, so build with the real values before deploying.
 
-This repo was rebuilt in Nov 2026 from the deployed Lambda bundles and the CloudFormation template.
+### Deployment notes
 
-**Recovered exactly from the deployed source maps:**
-- `apps/api/src`
-- `apps/worker/src`
-- `packages/shared/src/{schemas,utils}`
-- `prisma/schema.prisma`
-
-**Reconstructed:**
-- `infra/` was rewritten from `infra/deployed-template.json`, with one change: the evidence bucket's CORS no longer allows `*`.
-- `packages/shared/src/types` was rebuilt from usage, because type-only code doesn't survive bundling.
-- The package manifests use the dependency versions found in the bundles.
-
-**Rebuilt from the built output (not recovered verbatim):** `apps/web`. The original frontend source was lost; only the built static site survived (kept in `apps/web/out-recovered`). The source was rewritten by reading the compiled page chunks and RSC payloads, so component structure, class names and file layout may differ from the original. The prerendered HTML of every page matches the original build, and `next build` produces the same route files.
-
-Frontend config is read from `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_COGNITO_USER_POOL_ID` and `NEXT_PUBLIC_COGNITO_CLIENT_ID`; set `NEXT_PUBLIC_AUTH_MODE=stub` for local dev against an API running with `AUTH_MODE=stub` (see `apps/web/.env.example`). These are inlined at build time, so build with the real values before deploying.
-
-**Before redeploying:**
-- Copy the generated Prisma client (with the `linux-arm64-openssl-3.0.x` engine) into each `dist/node_modules`.
+- Copy the generated Prisma client (with the `linux-arm64-openssl-3.0.x` engine) into each Lambda's `dist/node_modules`.
 - Move the Lambdas off `nodejs20.x`, which is deprecated.
