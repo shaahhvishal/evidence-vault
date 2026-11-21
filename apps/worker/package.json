@@ -1,0 +1,14 @@
+{
+  "name": "@evidence-vault/worker",
+  "private": true,
+  "scripts": { "build": "esbuild src/lambda.ts --bundle --platform=node --target=node20 --sourcemap --external:@prisma/client --external:.prisma --outfile=dist/index.js && cp ../../prisma/schema.prisma dist/" },
+  "dependencies": {
+    "@aws-sdk/client-dynamodb": "3.999.0",
+    "@aws-sdk/client-s3": "3.999.0",
+    "@aws-sdk/util-dynamodb": "3.996.1",
+    "@evidence-vault/shared": "workspace:*",
+    "@prisma/client": "^6.4.0",
+    "zod": "3.25.76"
+  },
+  "devDependencies": { "@types/aws-lambda": "^8.10.0" }
+}

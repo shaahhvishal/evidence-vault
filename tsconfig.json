@@ -1,0 +1,1 @@
+{ "extends": "./tsconfig.base.json", "compilerOptions": { "noEmit": true, "baseUrl": "." }, "include": ["apps/api/src", "apps/worker/src", "packages/shared/src", "infra"] }

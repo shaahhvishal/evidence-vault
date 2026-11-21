@@ -1,0 +1,17 @@
+{
+  "name": "evidence-vault",
+  "private": true,
+  "packageManager": "pnpm@9.15.0",
+  "scripts": {
+    "build": "pnpm -r build",
+    "db:generate": "prisma generate --schema prisma/schema.prisma",
+    "db:migrate": "prisma migrate dev --schema prisma/schema.prisma",
+    "deploy": "pnpm build && pnpm --filter infra cdk deploy"
+  },
+  "devDependencies": {
+    "esbuild": "^0.24.0",
+    "prisma": "^6.4.0",
+    "typescript": "^5.7.0",
+    "@prisma/client": "^6.4.0"
+  }
+}
